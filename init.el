@@ -2384,5 +2384,101 @@ Like emacs' `toggle-frame-fullscreen' but fixes fullboth->fullheight transition.
   (remove-hook 'server-after-make-frame-hook #'init:show-agenda-once)
   (init:show-agenda))
 
+;; * Keystroke forensics for the intermittent wrong-letters bug
+;;
+;; M-x init:toggle-input-debug  -- log, per key event, into *input-debug*:
+;;   <wall-clock ms>  raw=<event as Emacs received it>  cmd=<command>
+;;   ins=<inserted char>  im=<input method>  buf=<buffer>
+;; plus a 0.5s poll of the OS layer (ibus engine, Caps Lock) appended on
+;; change.  Run ~/bin/kbd-debug in a terminal alongside for KERNEL-level
+;; raw keycodes, then correlate the three layers by wall clock:
+;;   kernel (kbd-debug)  ->  emacs raw= (this log)  ->  ins= (what landed)
+;; A divergence kernel-vs-raw  => keyboard/firmware;
+;; raw-vs-ins                 => emacs translation;
+;; none, but OS engine flip nearby => ibus/XWayland race (Super+Space lag).
+(defvar init:input-debug-active nil)
+(defvar init:input-debug-timer nil)
+(defvar init:input-debug--os-state nil)
+
+(defun init:input-debug--record ()
+  "Append one keystroke line to *input-debug* (post-command-hook)."
+  (when init:input-debug-active
+    (condition-case nil
+        (let* ((ev last-input-event)
+               (raw (cond
+                     ((characterp ev)
+                      (if (and (>= ev 32) (< ev 127))
+                          (format "%c(%d)" ev ev)
+                        (format "U+%04X" ev)))
+                     (t (key-description (vector ev)))))
+               (cmd this-command)
+               (ins (and (memq cmd '(self-insert-command))
+                         (char-before)
+                         (format "%c(U+%04X)" (char-before) (char-before))))
+               (line (format "%s.%03d raw=%s cmd=%S%s im=%s buf=%s"
+                             (format-time-string "%T")
+                             (/ (nth 2 (current-time)) 1000)
+                             raw cmd
+                             (if ins (format " ins=%s" ins) "")
+                             (or current-input-method "-")
+                             (buffer-name))))
+          (with-current-buffer (get-buffer-create "*input-debug*")
+            (goto-char (point-max))
+            (insert line "\n")))
+      (error nil))))
+
+(defun init:input-debug--poll-os ()
+  "Append ibus-engine/Caps Lock changes to *input-debug* (0.5s timer)."
+  (when init:input-debug-active
+    (condition-case nil
+        (let ((engine (string-trim
+                       (shell-command-to-string "ibus engine")))
+              (caps (with-temp-buffer
+                      (call-process "xset" nil t nil "q")
+                      (goto-char (point-min))
+                      (if (re-search-forward
+                           "Caps Lock: *\\(on\\|off\\)" nil t)
+                          (match-string 1) "?")))
+              state)
+          (setq state (concat engine " caps=" caps))
+          (unless (equal state init:input-debug--os-state)
+            (setq init:input-debug--os-state state)
+            (with-current-buffer (get-buffer-create "*input-debug*")
+              (goto-char (point-max))
+              (insert (format
+                       "%s.%03d OS engine=%s caps=%s   <<< CHANGED\n"
+                       (format-time-string "%T")
+                       (/ (nth 2 (current-time)) 1000)
+                       engine caps)))))
+      (error nil))))
+
+(defun init:toggle-input-debug ()
+  "Toggle keystroke forensics on/off, logging into *input-debug*.
+Pair with ~/bin/kbd-debug in a terminal (kernel-level raw codes);
+correlate layers by wall-clock timestamps.  Save the buffer when done
+-- it is the evidence."
+  (interactive)
+  (if init:input-debug-active
+      (progn
+        (setq init:input-debug-active nil)
+        (remove-hook 'post-command-hook #'init:input-debug--record)
+        (when init:input-debug-timer
+          (cancel-timer init:input-debug-timer)
+          (setq init:input-debug-timer nil))
+        (message "input-debug OFF; evidence in *input-debug*"))
+    (setq init:input-debug-active t
+          init:input-debug--os-state nil)
+    (add-hook 'post-command-hook #'init:input-debug--record)
+    (with-current-buffer (get-buffer-create "*input-debug*")
+      (goto-char (point-max))
+      (insert (format "\n==== input-debug ON %s, engine=%s ===="
+                      (format-time-string "%T")
+                      (string-trim
+                       (shell-command-to-string "ibus engine")))
+              "\n"))
+    (setq init:input-debug-timer
+          (run-at-time 0.5 0.5 #'init:input-debug--poll-os))
+    (message "input-debug ON -> *input-debug* (M-x init:toggle-input-debug off)")))
+
 (put 'scroll-left 'disabled nil)
 ;; * the end
