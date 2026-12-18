@@ -436,6 +436,9 @@ _p_rev       _u_pper              _=_: upper/lower       _r_esolve
                          (push '("lambda" . ?λ) prettify-symbols-alist)))
   :custom
   (elpy-rpc-python-command "python3")
+  ;; Resolve at invocation: pyvenv's default otherwise captures the
+  ;; absolute interpreter from whichever direnv buffer first loads Elpy.
+  (pyvenv-virtualenvwrapper-python "python3")
   :delight
   :init
   ;; https://github.com/jorgenschaefer/elpy/blob/master/docs/introduction.rst
