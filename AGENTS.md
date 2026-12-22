@@ -85,11 +85,14 @@ emacs -Q
 
 # Batch sanity check (loads init without interactive UI)
 # Requires ~/.custom.el to exist and keyring access for ~/.secrets.el.gpg.
-# The keyring item's username attribute is ".secrets.el" (no .gpg).
+# The keyring username attribute is ".secrets.el" on some machines and
+# ".secrets.el.gpg" on others — pass() probes both (loud warning on neither).
 # Init decrypts two files (~/.secrets.el.gpg and ~/.secrets.d/<machine>.el.gpg);
 # each batch passphrase prompt consumes one line of stdin, so pipe the
 # passphrase once per file or the second prompt dies on EOF.
-{ keyring get "$USER" .secrets.el; echo; keyring get "$USER" .secrets.el; echo; } | \
+pass() { keyring get "$USER" .secrets.el 2>/dev/null || keyring get "$USER" .secrets.el.gpg; }
+pass >/dev/null || echo "=== NO KEYRING ENTRY under .secrets.el or .secrets.el.gpg — add one first ==="
+{ pass; echo; pass; echo; } | \
   emacs --batch --eval "
     (progn
       (setq debug-on-error nil
